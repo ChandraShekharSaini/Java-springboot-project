@@ -80,7 +80,7 @@ pipeline {
                     def scannerHome = tool 'sonar-scanner'
                     withSonarQubeEnv('SonarQube') {
                         sh "${scannerHome}/bin/sonar-scanner \
-                            -Dsonar.projectKey=java-springboot-project \
+                            -Dsonar.projectKey=Java-springboot-project \
                             -Dsonar.projectName='Java Spring Boot Project' \
                             -Dsonar.sources=backend/src/main/java \
                             -Dsonar.java.binaries=backend/target/classes"
