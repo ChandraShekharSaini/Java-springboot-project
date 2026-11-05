@@ -219,3 +219,8 @@ Successfully configured SSH-based authentication between Jenkins hosted on AWS E
 **Project:** Jenkins GitHub SSH Integration
 
 **Repository:** Java-springboot-project
+
+
+git status
+git log -1 --oneline
+git ls-remote origin refs/heads/main
