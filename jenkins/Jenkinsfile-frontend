@@ -4,23 +4,14 @@ pipeline {
     environment {
         AWS_REGION = 'us-east-1'
         PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
-
         PARAM_PREFIX = '/java-springboot-project'
-
         IMAGE_NAME = 'streamlit-app'
-
         FRONTEND_PORT = '8501'
         BACKEND_PORT = '8084'
-
         IMAGE_TAG = "${BUILD_NUMBER}"
     }
 
     stages {
-
-        // ==========================================
-        // 1. CHECKOUT SOURCE CODE
-        // ==========================================
-
         stage('Checkout') {
             steps {
                 git branch: 'main',
@@ -29,14 +20,9 @@ pipeline {
             }
         }
 
-        // ==========================================
-        // 2. LOAD TERRAFORM OUTPUTS FROM AWS SSM
-        // ==========================================
-
         stage('Load Terraform Outputs') {
             steps {
                 script {
-
                     env.FRONTEND_EC2_ID = sh(
                         script: '''
                             aws ssm get-parameter \
@@ -70,13 +56,8 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    if (!env.FRONTEND_EC2_ID ||
-                        !env.BACKEND_PRIVATE_IP ||
-                        !env.ECR_REPOSITORY ||
-                        env.FRONTEND_EC2_ID == 'None' ||
-                        env.BACKEND_PRIVATE_IP == 'None' ||
-                        env.ECR_REPOSITORY == 'None') {
-
+                    if (!env.FRONTEND_EC2_ID || !env.BACKEND_PRIVATE_IP || !env.ECR_REPOSITORY ||
+                        env.FRONTEND_EC2_ID == 'None' || env.BACKEND_PRIVATE_IP == 'None' || env.ECR_REPOSITORY == 'None') {
                         error('Terraform outputs are missing. Run Terraform-Infrastructure first.')
                     }
 
@@ -87,76 +68,42 @@ pipeline {
             }
         }
 
-        // ==========================================
-        // 3. BUILD DOCKER IMAGE
-        // ==========================================
-
         stage('Docker Build') {
             steps {
                 dir('frontend') {
                     sh '''
                         set -e
-
                         echo "Building Streamlit Docker image..."
-
-                        docker build \
-                          -t "$IMAGE_NAME:$IMAGE_TAG" \
-                          -t "$IMAGE_NAME:latest" .
-
+                        docker build -t "$IMAGE_NAME:$IMAGE_TAG" -t "$IMAGE_NAME:latest" .
                         echo "Docker image built successfully."
                     '''
                 }
             }
         }
 
-        // ==========================================
-        // 4. PUSH IMAGE TO AMAZON ECR
-        // ==========================================
-
         stage('Push Image to ECR') {
             steps {
                 sh '''
                     set -e
-
                     echo "Authenticating with Amazon ECR..."
-
                     REGISTRY=$(echo "$ECR_REPOSITORY" | cut -d/ -f1)
-
-                    aws ecr get-login-password \
-                      --region "$AWS_REGION" | \
-                    docker login \
-                      --username AWS \
-                      --password-stdin "$REGISTRY"
-
+                    aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
                     echo "Tagging Docker image..."
-
-                    docker tag \
-                      "$IMAGE_NAME:$IMAGE_TAG" \
-                      "$ECR_REPOSITORY:$IMAGE_TAG"
-
+                    docker tag "$IMAGE_NAME:$IMAGE_TAG" "$ECR_REPOSITORY:$IMAGE_TAG"
                     echo "Pushing Docker image to ECR..."
-
                     docker push "$ECR_REPOSITORY:$IMAGE_TAG"
-
                     echo "Image pushed successfully."
                 '''
             }
         }
 
-        // ==========================================
-        // 5. DEPLOY FRONTEND THROUGH AWS SSM
-        // ==========================================
-
         stage('Deploy Frontend via SSM') {
             steps {
                 script {
-
                     def registry = env.ECR_REPOSITORY.split('/')[0]
                     def image = "${env.ECR_REPOSITORY}:${env.IMAGE_TAG}"
                     def backendApiUrl = "http://${env.BACKEND_PRIVATE_IP}:${env.BACKEND_PORT}"
 
-                    // Using a single multi-line script string instead of a double-quoted list 
-                    // avoids Groovy escaping headaches with shell variables like $i and $(seq ...)
                     def ssmScript = """
                     set -e
                     echo "Logging into Amazon ECR..."
@@ -213,7 +160,6 @@ pipeline {
 
                     echo "SSM Command ID: ${env.SSM_COMMAND_ID}"
 
-                    // Wait for remote execution
                     sh(
                         script: '''
                             aws ssm wait command-executed \
@@ -271,19 +217,12 @@ pipeline {
         }
     }
 
-    // ==========================================
-    // 6. POST BUILD ACTIONS
-    // ==========================================
-
     post {
         success {
             echo 'Frontend CI/CD completed successfully.'
-            echo 'Streamlit application deployed to AWS EC2.'
         }
-
         failure {
             echo 'Frontend CI/CD failed.'
-            echo 'Review Docker, ECR, and SSM deployment logs.'
         }
     }
 }
