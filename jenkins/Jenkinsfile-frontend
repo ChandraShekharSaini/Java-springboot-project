@@ -1,150 +1,4 @@
-
-pipeline {
-    agent any
-
-    environment {
-        AWS_REGION = 'us-east-1'
-        PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
-
-        PARAM_PREFIX = '/java-springboot-project'
-
-        IMAGE_NAME = 'streamlit-app'
-
-        FRONTEND_PORT = '8501'
-        BACKEND_PORT = '8084'
-
-        IMAGE_TAG = "${BUILD_NUMBER}"
-    }
-
-    stages {
-
-        // ==========================================
-        // 1. CHECKOUT SOURCE CODE
-        // ==========================================
-
-        stage('Checkout') {
-            steps {
-                git branch: 'main',
-                    credentialsId: 'github-ssh',
-                    url: "${PROJECT_REPO}"
-            }
-        }
-
-        // ==========================================
-        // 2. LOAD TERRAFORM OUTPUTS FROM AWS SSM
-        // ==========================================
-
-        stage('Load Terraform Outputs') {
-            steps {
-                script {
-
-                    env.FRONTEND_EC2_ID = sh(
-                        script: '''
-                            aws ssm get-parameter \
-                              --region "$AWS_REGION" \
-                              --name "$PARAM_PREFIX/frontend/instance-id" \
-                              --query 'Parameter.Value' \
-                              --output text
-                        ''',
-                        returnStdout: true
-                    ).trim()
-
-                    env.BACKEND_PRIVATE_IP = sh(
-                        script: '''
-                            aws ssm get-parameter \
-                              --region "$AWS_REGION" \
-                              --name "$PARAM_PREFIX/backend/private-ip" \
-                              --query 'Parameter.Value' \
-                              --output text
-                        ''',
-                        returnStdout: true
-                    ).trim()
-
-                    env.ECR_REPOSITORY = sh(
-                        script: '''
-                            aws ssm get-parameter \
-                              --region "$AWS_REGION" \
-                              --name "$PARAM_PREFIX/ecr/repository-url" \
-                              --query 'Parameter.Value' \
-                              --output text
-                        ''',
-                        returnStdout: true
-                    ).trim()
-
-                    if (!env.FRONTEND_EC2_ID ||
-                        !env.BACKEND_PRIVATE_IP ||
-                        !env.ECR_REPOSITORY ||
-                        env.FRONTEND_EC2_ID == 'None' ||
-                        env.BACKEND_PRIVATE_IP == 'None' ||
-                        env.ECR_REPOSITORY == 'None') {
-
-                        error('Terraform outputs are missing. Run Terraform-Infrastructure first.')
-                    }
-
-                    echo "Frontend EC2: ${env.FRONTEND_EC2_ID}"
-                    echo "Backend Private IP: ${env.BACKEND_PRIVATE_IP}"
-                    echo "ECR Repository: ${env.ECR_REPOSITORY}"
-                }
-            }
-        }
-
-        // ==========================================
-        // 3. BUILD DOCKER IMAGE
-        // ==========================================
-
-        stage('Docker Build') {
-            steps {
-                dir('frontend') {
-                    sh '''
-                        set -e
-
-                        echo "Building Streamlit Docker image..."
-
-                        docker build \
-                          -t "$IMAGE_NAME:$IMAGE_TAG" \
-                          -t "$IMAGE_NAME:latest" .
-
-                        echo "Docker image built successfully."
-                    '''
-                }
-            }
-        }
-
-        // ==========================================
-        // 4. PUSH IMAGE TO AMAZON ECR
-        // ==========================================
-
-        stage('Push Image to ECR') {
-            steps {
-                sh '''
-                    set -e
-
-                    echo "Authenticating with Amazon ECR..."
-
-                    REGISTRY=$(echo "$ECR_REPOSITORY" | cut -d/ -f1)
-
-                    aws ecr get-login-password \
-                      --region "$AWS_REGION" | \
-                    docker login \
-                      --username AWS \
-                      --password-stdin "$REGISTRY"
-
-                    echo "Tagging Docker image..."
-
-                    docker tag \
-                      "$IMAGE_NAME:$IMAGE_TAG" \
-                      "$ECR_REPOSITORY:$IMAGE_TAG"
-
-                    echo "Pushing Docker image to ECR..."
-
-                    docker push "$ECR_REPOSITORY:$IMAGE_TAG"
-
-                    echo "Image pushed successfully."
-                '''
-            }
-        }
-
-        // ==========================================
+// ==========================================
         // 5. DEPLOY FRONTEND THROUGH AWS SSM
         // ==========================================
 
@@ -153,55 +7,36 @@ pipeline {
                 script {
 
                     def registry = env.ECR_REPOSITORY.split('/')[0]
-
                     def image = "${env.ECR_REPOSITORY}:${env.IMAGE_TAG}"
+                    def backendApiUrl = "http://${env.BACKEND_PRIVATE_IP}:${env.BACKEND_PORT}"
 
-                    def backendApiUrl =
-                        "http://${env.BACKEND_PRIVATE_IP}:${env.BACKEND_PORT}"
+                    // Use multi-line text or single-quoted strings to prevent Groovy interpolation errors
+                    def commandsText = """
+                    set -e
+                    echo "Logging into Amazon ECR..."
+                    aws ecr get-login-password --region ${env.AWS_REGION} | docker login --username AWS --password-stdin ${registry}
+                    echo "Pulling Streamlit image..."
+                    docker pull ${image}
+                    echo "Stopping existing frontend container..."
+                    docker stop ${env.IMAGE_NAME} || true
+                    docker rm ${env.IMAGE_NAME} || true
+                    echo "Starting new Streamlit container..."
+                    docker run -d --restart unless-stopped --name ${env.IMAGE_NAME} -e BACKEND_API_URL=${backendApiUrl} -p ${env.FRONTEND_PORT}:${env.FRONTEND_PORT} ${image}
+                    echo "Waiting for Streamlit startup..."
+                    sleep 10
+                    docker inspect --format '{{.State.Running}}' ${env.IMAGE_NAME}
+                    echo "Checking Streamlit health..."
+                    for i in \$(seq 1 12); do if curl -fsS http://localhost:${env.FRONTEND_PORT}/_stcore/health; then echo 'Streamlit health check passed'; break; fi; if [ \$i -eq 12 ]; then echo 'Streamlit health check failed'; docker logs ${env.IMAGE_NAME}; exit 1; fi; sleep 5; done
+                    echo "Frontend container logs:"
+                    docker logs --tail 50 ${env.IMAGE_NAME}
+                    echo "Frontend deployment completed successfully."
+                    """
 
-                    def commands = [
-
-                        'set -e',
-
-                        'echo "Logging into Amazon ECR..."',
-
-                        "aws ecr get-login-password --region ${env.AWS_REGION} | docker login --username AWS --password-stdin ${registry}",
-
-                        'echo "Pulling Streamlit image..."',
-
-                        "docker pull ${image}",
-
-                        'echo "Stopping existing frontend container..."',
-
-                        "docker stop ${env.IMAGE_NAME} || true",
-
-                        "docker rm ${env.IMAGE_NAME} || true",
-
-                        'echo "Starting new Streamlit container..."',
-
-                        "docker run -d --restart unless-stopped --name ${env.IMAGE_NAME} -e BACKEND_API_URL=${backendApiUrl} -p ${env.FRONTEND_PORT}:${env.FRONTEND_PORT} ${image}",
-
-                        'echo "Waiting for Streamlit startup..."',
-
-                        'sleep 10',
-
-                        "docker inspect --format '{{.State.Running}}' ${env.IMAGE_NAME}",
-
-                        'echo "Checking Streamlit health..."',
-
-                        "for i in \\$(seq 1 12); do if curl -fsS http://localhost:${env.FRONTEND_PORT}/_stcore/health; then echo 'Streamlit health check passed'; break; fi; if [ \\$i -eq 12 ]; then echo 'Streamlit health check failed'; docker logs ${env.IMAGE_NAME}; exit 1; fi; sleep 5; done",
-
-                        'echo "Frontend container logs:"',
-
-                        "docker logs --tail 50 ${env.IMAGE_NAME}",
-
-                        'echo "Frontend deployment completed successfully."'
-                    ]
-
+                    // Split lines or write script directly as string array
                     writeFile(
                         file: 'ssm-frontend.json',
                         text: groovy.json.JsonOutput.toJson([
-                            commands: commands
+                            commands: commandsText.trim().tokenize('\n')
                         ])
                     )
 
@@ -223,9 +58,7 @@ pipeline {
                     echo "SSM Command ID: ${env.SSM_COMMAND_ID}"
 
                     // Wait for remote execution
-
-                    def waitStatus = sh(
-                        returnStatus: true,
+                    sh(
                         script: '''
                             aws ssm wait command-executed \
                               --region "$AWS_REGION" \
@@ -233,8 +66,6 @@ pipeline {
                               --instance-id "$FRONTEND_EC2_ID"
                         '''
                     )
-
-                    // Retrieve deployment status
 
                     def status = sh(
                         script: '''
@@ -248,8 +79,6 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    // Retrieve standard output
-
                     def output = sh(
                         script: '''
                             aws ssm get-command-invocation \
@@ -261,8 +90,6 @@ pipeline {
                         ''',
                         returnStdout: true
                     ).trim()
-
-                    // Retrieve standard errors
 
                     def errors = sh(
                         script: '''
@@ -276,7 +103,6 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    echo "SSM Wait Status: ${waitStatus}"
                     echo "Frontend Status: ${status}"
                     echo "Frontend Output:\n${output}"
                     echo "Frontend Errors:\n${errors}"
@@ -287,22 +113,3 @@ pipeline {
                 }
             }
         }
-    }
-
-    // ==========================================
-    // 6. POST BUILD ACTIONS
-    // ==========================================
-
-    post {
-
-        success {
-            echo 'Frontend CI/CD completed successfully.'
-            echo 'Streamlit application deployed to AWS EC2.'
-        }
-
-        failure {
-            echo 'Frontend CI/CD failed.'
-            echo 'Review Maven/Docker, ECR, and SSM deployment logs.'
-        }
-    }
-}
