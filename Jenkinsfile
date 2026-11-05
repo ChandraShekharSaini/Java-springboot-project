@@ -1,260 +1,331 @@
-
-
 pipeline {
-
     agent any
 
     environment {
-
+        // ============================================================
+        // AWS Settings
+        // ============================================================
         AWS_REGION = 'us-east-1'
 
+        // ============================================================
+        // Repository Identity
+        // ============================================================
         PROJECT_REPO = 'https://github.com/ChandraShekharSaini/Java-springboot-project.git'
 
-        TERRAFORM_DIR = 'terraform'
-
-        IMAGE_NAME = 'springboot-app'
-        IMAGE_TAG  = "${BUILD_NUMBER}"
+        // ============================================================
+        // Runtime Execution Paths
+        // ============================================================
+        TERRAFORM_DIR       = 'terraform'
+        IMAGE_NAME          = 'springboot-app'
+        FRONTEND_IMAGE_NAME = 'streamlit-app'
+        IMAGE_TAG           = "${BUILD_NUMBER}"
     }
 
     stages {
-
         // ============================================================
-        // 1. Checkout entire project ONCE
+        // 1. Ingest Infrastructure Target Repositories
         // ============================================================
         stage('Checkout Project') {
             steps {
-                git branch: 'main',
-                    url: "${PROJECT_REPO}"
+                git branch: 'main', url: "${PROJECT_REPO}"
             }
         }
 
         // ============================================================
-        // 2. Terraform Init
+        // 2. Provision Infrastructure Lifecycle
         // ============================================================
         stage('Terraform Init') {
             steps {
                 dir("${TERRAFORM_DIR}") {
-                    sh '''
-                        terraform init
-                    '''
+                    sh 'terraform init'
                 }
             }
         }
 
-        // ============================================================
-        // 3. Terraform Plan
-        // ============================================================
         stage('Terraform Plan') {
             steps {
                 dir("${TERRAFORM_DIR}") {
-                    sh '''
-                        terraform plan -out=tfplan
-                    '''
+                    sh 'terraform plan -out=tfplan'
                 }
             }
         }
 
-        // ============================================================
-        // 4. Terraform Apply
-        // ============================================================
         stage('Terraform Apply') {
             steps {
                 dir("${TERRAFORM_DIR}") {
-                    sh '''
-                        terraform apply -auto-approve tfplan
-                    '''
+                    sh 'terraform apply -auto-approve tfplan'
                 }
             }
         }
 
         // ============================================================
-        // 5. Get Terraform Outputs
+        // 3. Collect Runtime Architecture Targets
         // ============================================================
         stage('Get AWS Resource IDs') {
             steps {
                 dir("${TERRAFORM_DIR}") {
                     script {
+                        env.BACKEND_EC2_ID     = sh(script: 'terraform output -raw private_backend_instance_id', returnStdout: true).trim()
+                        env.FRONTEND_EC2_ID    = sh(script: 'terraform output -raw private_frontend_instance_id', returnStdout: true).trim()
+                        env.BACKEND_PRIVATE_IP  = sh(script: 'terraform output -raw private_backend_instance_ip', returnStdout: true).trim()
+                        env.FRONTEND_PRIVATE_IP = sh(script: 'terraform output -raw private_frontend_instance_ip', returnStdout: true).trim()
+                        env.ECR_REPOSITORY      = sh(script: 'terraform output -raw ecr_repository_url', returnStdout: true).trim()
 
-                        env.EC2_INSTANCE_ID = sh(
-                            script: 'terraform output -raw private_ec2_1a_instance_id',
-                            returnStdout: true
-                        ).trim()
-
-                        env.ECR_REPOSITORY = sh(
-                            script: 'terraform output -raw ecr_repository_url',
-                            returnStdout: true
-                        ).trim()
-
-                        echo "======================================"
-                        echo "Private EC2: ${env.EC2_INSTANCE_ID}"
-                        echo "ECR: ${env.ECR_REPOSITORY}"
-                        echo "======================================"
+                        echo "=========================================="
+                        echo "EXTRACTED METRICS"
+                        echo "=========================================="
+                        echo "Backend Target Node  : ${env.BACKEND_EC2_ID}"
+                        echo "Backend Private IP   : ${env.BACKEND_PRIVATE_IP}"
+                        echo "Frontend Target Node : ${env.FRONTEND_EC2_ID}"
+                        echo "Frontend Private IP  : ${env.FRONTEND_PRIVATE_IP}"
+                        echo "Remote ECR Endpoint  : ${env.ECR_REPOSITORY}"
+                        echo "=========================================="
                     }
                 }
             }
         }
 
         // ============================================================
-        // 6. Maven Build
+        // 4. Artifact Creation and Packaging
         // ============================================================
         stage('Maven Build') {
             steps {
                 dir('backend') {
-                    sh '''
-                        
-                         mvn clean package -DskipTests
-                    '''
+                    sh 'mvn clean package -DskipTests'
                 }
             }
         }
 
-        // ============================================================
-        // 7. Docker Build
-        // ============================================================
-        stage('Docker Build') {
+        stage('Backend Docker Build') {
             steps {
                 dir('backend') {
-                    sh '''
+                    sh """
                         docker build \
                             -t ${IMAGE_NAME}:${IMAGE_TAG} \
                             -t ${IMAGE_NAME}:latest .
-                    '''
+                    """
+                }
+            }
+        }
+
+        stage('Frontend Docker Build') {
+            steps {
+                dir('frontend') {
+                    sh """
+                        docker build \
+                            -t ${FRONTEND_IMAGE_NAME}:${IMAGE_TAG} \
+                            -t ${FRONTEND_IMAGE_NAME}:latest .
+                    """
                 }
             }
         }
 
         // ============================================================
-        // 8. Login to ECR
+        // 5. Container Registry Push Processes
         // ============================================================
         stage('Login to ECR') {
             steps {
-                sh '''
-                    aws ecr get-login-password \
-                        --region ${AWS_REGION} | \
-                    docker login \
-                        --username AWS \
-                        --password-stdin ${ECR_REPOSITORY}
-                '''
+                sh """
+                    aws ecr get-login-password --region ${AWS_REGION} | \
+                    docker login --username AWS --password-stdin ${ECR_REPOSITORY}
+                """
             }
         }
 
-        // ============================================================
-        // 9. Push Docker Image
-        // ============================================================
-        stage('Push Docker Image') {
+        stage('Push Application Docker Images') {
             steps {
-                sh '''
-                    docker tag \
-                        ${IMAGE_NAME}:${IMAGE_TAG} \
-                        ${ECR_REPOSITORY}:${IMAGE_TAG}
+                sh """
+                    echo "=========================================="
+                    echo "REGISTRATION TIMELINE STARTED"
+                    echo "=========================================="
+                    
+                    docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}
+                    docker tag ${IMAGE_NAME}:latest ${ECR_REPOSITORY}:${IMAGE_NAME}-latest
+                    
+                    docker tag ${FRONTEND_IMAGE_NAME}:${IMAGE_TAG} ${ECR_REPOSITORY}:${FRONTEND_IMAGE_NAME}-${IMAGE_TAG}
+                    docker tag ${FRONTEND_IMAGE_NAME}:latest ${ECR_REPOSITORY}:${FRONTEND_IMAGE_NAME}-latest
 
-                    docker tag \
-                        ${IMAGE_NAME}:latest \
-                        ${ECR_REPOSITORY}:latest
+                    docker push ${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}
+                    docker push ${ECR_REPOSITORY}:${IMAGE_NAME}-latest
 
-                    docker push \
-                        ${ECR_REPOSITORY}:${IMAGE_TAG}
-
-                    docker push \
-                        ${ECR_REPOSITORY}:latest
-                '''
+                    docker push ${ECR_REPOSITORY}:${FRONTEND_IMAGE_NAME}-${IMAGE_TAG}
+                    docker push ${ECR_REPOSITORY}:${FRONTEND_IMAGE_NAME}-latest
+                """
             }
         }
 
         // ============================================================
-        // 10. Deploy to PRIVATE EC2 using SSM
+        // 6. Deploy Backend Layer via Systems Manager
         // ============================================================
-     stage('Deploy to Private EC2') {
+        
+        
+stage('Deploy Backend to Private EC2') {
     steps {
         script {
+            echo "Deploying Backend to: ${BACKEND_EC2_ID}"
 
-            echo "Deploying to EC2: ${EC2_INSTANCE_ID}"
+            def registry = ECR_REPOSITORY.split('/')[0]
+            def image = "${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}"
 
-            def commandId = sh(
+            def commands = [
+                "set -e",
+                "echo ===== BACKEND DEPLOYMENT STARTED =====",
+                "aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${registry}",
+                "docker pull ${image}",
+                "docker stop ${IMAGE_NAME} || true",
+                "docker rm ${IMAGE_NAME} || true",
+                "docker run -d --restart unless-stopped --name ${IMAGE_NAME} -p 8084:8084 ${image}",
+                "sleep 10",
+                "docker ps -a",
+                "docker logs --tail 50 ${IMAGE_NAME}",
+                "echo ===== BACKEND DEPLOYMENT COMPLETED ====="
+            ]
+
+            def parameters = groovy.json.JsonOutput.toJson([
+                commands: commands
+            ])
+
+            writeFile(
+                file: 'ssm-backend-parameters.json',
+                text: parameters
+            )
+
+            // Send SSM command
+            def backendCommandId = sh(
                 script: """
                     aws ssm send-command \
-                        --region ${AWS_REGION} \
-                        --instance-ids ${EC2_INSTANCE_ID} \
+                        --region "${AWS_REGION}" \
+                        --instance-ids "${BACKEND_EC2_ID}" \
                         --document-name "AWS-RunShellScript" \
-                        --parameters 'commands=[
-                            "set -e",
-                            "whoami",
-                            "docker --version",
-                            "systemctl is-active docker",
-                            "aws --version",
-                            "aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REPOSITORY}",
-                            "docker pull ${ECR_REPOSITORY}:${IMAGE_TAG}",
-                            "docker stop ${IMAGE_NAME} || true",
-                            "docker rm ${IMAGE_NAME} || true",
-                            "docker run -d --restart unless-stopped --name ${IMAGE_NAME} -p 8080:8084 ${ECR_REPOSITORY}:${IMAGE_TAG}",
-                            "docker ps"
-                        ]' \
-                        --query "Command.CommandId" \
+                        --parameters file://ssm-backend-parameters.json \
+                        --query 'Command.CommandId' \
                         --output text
                 """,
                 returnStdout: true
             ).trim()
 
-            echo "SSM Command ID: ${commandId}"
+            echo "SSM Command ID: ${backendCommandId}"
 
-            // Wait until remote command finishes
-            sh """
-                aws ssm wait command-executed \
-                    --region ${AWS_REGION} \
-                    --command-id ${commandId} \
-                    --instance-id ${EC2_INSTANCE_ID}
-            """
+            // Wait for execution
+            sh(
+                returnStatus: true,
+                script: """
+                    aws ssm wait command-executed \
+                        --region "${AWS_REGION}" \
+                        --command-id "${backendCommandId}" \
+                        --instance-id "${BACKEND_EC2_ID}"
+                """
+            )
 
-            // Display output
-            sh """
-                aws ssm get-command-invocation \
-                    --region ${AWS_REGION} \
-                    --command-id ${commandId} \
-                    --instance-id ${EC2_INSTANCE_ID}
-            """
-
-            // Get final status
-            def status = sh(
+            // Retrieve deployment status
+            def backendStatus = sh(
                 script: """
                     aws ssm get-command-invocation \
-                        --region ${AWS_REGION} \
-                        --command-id ${commandId} \
-                        --instance-id ${EC2_INSTANCE_ID} \
+                        --region "${AWS_REGION}" \
+                        --command-id "${backendCommandId}" \
+                        --instance-id "${BACKEND_EC2_ID}" \
                         --query 'Status' \
                         --output text
                 """,
                 returnStdout: true
             ).trim()
 
-            echo "SSM Deployment Status: ${status}"
+            // Retrieve standard output
+            def backendOutput = sh(
+                script: """
+                    aws ssm get-command-invocation \
+                        --region "${AWS_REGION}" \
+                        --command-id "${backendCommandId}" \
+                        --instance-id "${BACKEND_EC2_ID}" \
+                        --query 'StandardOutputContent' \
+                        --output text
+                """,
+                returnStdout: true
+            ).trim()
 
-            if (status != 'Success') {
-                error("Remote deployment failed. SSM status: ${status}")
+            // Retrieve standard error
+            def backendError = sh(
+                script: """
+                    aws ssm get-command-invocation \
+                        --region "${AWS_REGION}" \
+                        --command-id "${backendCommandId}" \
+                        --instance-id "${BACKEND_EC2_ID}" \
+                        --query 'StandardErrorContent' \
+                        --output text
+                """,
+                returnStdout: true
+            ).trim()
+
+            echo "======================================"
+            echo "BACKEND DEPLOYMENT STATUS: ${backendStatus}"
+            echo "======================================"
+
+            echo "BACKEND OUTPUT:"
+            echo backendOutput
+
+            echo "BACKEND ERRORS:"
+            echo backendError
+
+            if (backendStatus != 'Success') {
+                error("Backend deployment failed: ${backendStatus}")
             }
 
-            echo "Deployment successful!"
+            echo "Backend deployment completed successfully!"
         }
     }
 }
-    }
 
-    post {
 
-        success {
-            echo """
-            ======================================
-            Deployment Successful!
-            ======================================
-            EC2: ${env.EC2_INSTANCE_ID}
-            ECR: ${env.ECR_REPOSITORY}
-            Image: ${env.IMAGE_TAG}
-            Region: ${env.AWS_REGION}
-            ======================================
-            """
-        }
 
-        failure {
-            echo "CI/CD Pipeline Failed!"
+
+        // ============================================================
+        // 7. Deploy Frontend Layer via Systems Manager
+        // ============================================================
+        stage('Deploy Frontend to Private EC2') {
+            steps {
+                script {
+                    echo "Initializing Deployment Stream -> Frontend ID: ${FRONTEND_EC2_ID}"
+
+                    def frontendCommandId = sh(
+                        script: """
+                            aws ssm send-command \
+                                --region "${AWS_REGION}" \
+                                --instance-ids "${FRONTEND_EC2_ID}" \
+                                --document-name "AWS-RunShellScript" \
+                                --parameters '{"commands": ["set -e", "echo ===== SERVICE DEPLOYMENT: FRONTEND =====", "aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${ECR_REPOSITORY}", "docker pull ${ECR_REPOSITORY}:${FRONTEND_IMAGE_NAME}-${IMAGE_TAG}", "docker stop ${FRONTEND_IMAGE_NAME} || true", "docker rm ${FRONTEND_IMAGE_NAME} || true", "docker run -d --restart unless-stopped --name ${FRONTEND_IMAGE_NAME} -e BACKEND_API_URL=http://${BACKEND_PRIVATE_IP}:8084 -p 8501:8501 ${ECR_REPOSITORY}:${FRONTEND_IMAGE_NAME}-${IMAGE_TAG}", "sleep 5", "docker ps -a", "echo ===== END EXECUTION BRANCH ====="]}' \
+                                --query 'Command.CommandId' \
+                                --output text
+                        """,
+                        returnStdout: true
+                    ).trim()
+
+                    echo "SSM Reference Tracking ID: ${frontendCommandId}"
+
+                    sh """
+                        aws ssm wait command-executed \
+                            --region "${AWS_REGION}" \
+                            --command-id "${frontendCommandId}" \
+                            --instance-id "${FRONTEND_EC2_ID}"
+                    """
+
+                    def frontendStatus = sh(
+                        script: """
+                            aws ssm get-command-invocation \
+                                --region "${AWS_REGION}" \
+                                --command-id "${frontendCommandId}" \
+                                --instance-id "${FRONTEND_EC2_ID}" \
+                                --query 'Status' \
+                                --output text
+                        """,
+                        returnStdout: true
+                    ).trim()
+
+                    if (frontendStatus != 'Success') {
+                        error("Frontend engine deployment halted with errors. Remote status: ${frontendStatus}")
+                    }
+                    echo "Frontend cluster operations marked SUCCESSFUL."
+                }
+            }
         }
     }
 }
