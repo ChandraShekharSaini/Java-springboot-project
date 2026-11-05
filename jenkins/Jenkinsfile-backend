@@ -1,0 +1,100 @@
+pipeline {
+    agent any
+    environment {
+        AWS_REGION = 'us-east-1'
+        PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
+        PARAM_PREFIX = '/java-springboot-project'
+        IMAGE_NAME = 'springboot-app'
+        CONTAINER_PORT = '8084'
+        IMAGE_TAG = "${BUILD_NUMBER}"
+    }
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main', credentialsId: 'github-ssh', url: "${PROJECT_REPO}"
+            }
+        }
+        stage('Load Terraform Outputs') {
+            steps {
+                script {
+                    env.BACKEND_EC2_ID = sh(script: "aws ssm get-parameter --region ${AWS_REGION} --name '${PARAM_PREFIX}/backend/instance-id' --query 'Parameter.Value' --output text", returnStdout: true).trim()
+                    env.ECR_REPOSITORY = sh(script: "aws ssm get-parameter --region ${AWS_REGION} --name '${PARAM_PREFIX}/ecr/repository-url' --query 'Parameter.Value' --output text", returnStdout: true).trim()
+                    if (!env.BACKEND_EC2_ID || !env.ECR_REPOSITORY) {
+                        error('Terraform outputs are missing. Run Terraform-Infrastructure first.')
+                    }
+                }
+            }
+        }
+        stage('Maven Build') {
+            steps {
+                dir('backend') {
+                    sh 'mvn clean package -DskipTests'
+                }
+            }
+        }
+        stage('Docker Build') {
+            steps {
+                dir('backend') {
+                    sh """
+                        docker build -t ${IMAGE_NAME}:${IMAGE_TAG} -t ${IMAGE_NAME}:latest .
+                    """
+                }
+            }
+        }
+        stage('Push Image to ECR') {
+            steps {
+                sh """
+                    set -e
+                    REGISTRY=$(echo "${ECR_REPOSITORY}" | cut -d/ -f1)
+                    aws ecr get-login-password --region "${AWS_REGION}" | docker login --username AWS --password-stdin "$REGISTRY"
+                    docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}
+                    docker push ${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}
+                """
+            }
+        }
+        stage('Deploy Backend via SSM') {
+            steps {
+                script {
+                    def registry = env.ECR_REPOSITORY.split('/')[0]
+                    def image = "${env.ECR_REPOSITORY}:${env.IMAGE_NAME}-${env.IMAGE_TAG}"
+                    def commands = [
+                        'set -e',
+                        "aws ecr get-login-password --region ${env.AWS_REGION} | docker login --username AWS --password-stdin ${registry}",
+                        "docker pull ${image}",
+                        "docker stop ${env.IMAGE_NAME} || true",
+                        "docker rm ${env.IMAGE_NAME} || true",
+                        "docker run -d --restart unless-stopped --name ${env.IMAGE_NAME} -p ${env.CONTAINER_PORT}:${env.CONTAINER_PORT} ${image}",
+                        'sleep 10',
+                        "docker logs --tail 50 ${env.IMAGE_NAME}"
+                    ]
+                    writeFile(file: 'ssm-backend.json', text: groovy.json.JsonOutput.toJson([commands: commands]))
+                    def commandId = sh(script: """
+                        aws ssm send-command --region "${AWS_REGION}" --instance-ids "${BACKEND_EC2_ID}" --document-name "AWS-RunShellScript" --parameters file://ssm-backend.json --query 'Command.CommandId' --output text
+                    """, returnStdout: true).trim()
+                    sh(returnStatus: true, script: """
+                        aws ssm wait command-executed --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${BACKEND_EC2_ID}"
+                    """)
+                    def status = sh(script: """
+                        aws ssm get-command-invocation --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${BACKEND_EC2_ID}" --query 'Status' --output text
+                    """, returnStdout: true).trim()
+                    def output = sh(script: """
+                        aws ssm get-command-invocation --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${BACKEND_EC2_ID}" --query 'StandardOutputContent' --output text
+                    """, returnStdout: true).trim()
+                    def errors = sh(script: """
+                        aws ssm get-command-invocation --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${BACKEND_EC2_ID}" --query 'StandardErrorContent' --output text
+                    """, returnStdout: true).trim()
+                    echo "Backend status: ${status}"
+                    echo "Backend output: ${output}"
+                    echo "Backend errors: ${errors}"
+                    if (status != 'Success') {
+                        error("Backend deployment failed: ${status}")
+                    }
+                }
+            }
+        }
+    }
+    post {
+        success { echo 'Backend CI/CD completed successfully.' }
+        failure { echo 'Backend CI/CD failed. Review build, ECR, and SSM logs.' }
+    }
+}

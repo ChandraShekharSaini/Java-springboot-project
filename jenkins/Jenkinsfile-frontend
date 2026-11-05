@@ -1,0 +1,96 @@
+pipeline {
+    agent any
+    environment {
+        AWS_REGION = 'us-east-1'
+        PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
+        PARAM_PREFIX = '/java-springboot-project'
+        IMAGE_NAME = 'streamlit-app'
+        FRONTEND_PORT = '8501'
+        BACKEND_PORT = '8084'
+        IMAGE_TAG = "${BUILD_NUMBER}"
+    }
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main', credentialsId: 'github-ssh', url: "${PROJECT_REPO}"
+            }
+        }
+        stage('Load Terraform Outputs') {
+            steps {
+                script {
+                    env.FRONTEND_EC2_ID = sh(script: "aws ssm get-parameter --region ${AWS_REGION} --name '${PARAM_PREFIX}/frontend/instance-id' --query 'Parameter.Value' --output text", returnStdout: true).trim()
+                    env.BACKEND_PRIVATE_IP = sh(script: "aws ssm get-parameter --region ${AWS_REGION} --name '${PARAM_PREFIX}/backend/private-ip' --query 'Parameter.Value' --output text", returnStdout: true).trim()
+                    env.ECR_REPOSITORY = sh(script: "aws ssm get-parameter --region ${AWS_REGION} --name '${PARAM_PREFIX}/ecr/repository-url' --query 'Parameter.Value' --output text", returnStdout: true).trim()
+                    if (!env.FRONTEND_EC2_ID || !env.BACKEND_PRIVATE_IP || !env.ECR_REPOSITORY) {
+                        error('Terraform outputs are missing. Run Terraform-Infrastructure first.')
+                    }
+                }
+            }
+        }
+        stage('Docker Build') {
+            steps {
+                dir('frontend') {
+                    sh """
+                        docker build -t ${IMAGE_NAME}:${IMAGE_TAG} -t ${IMAGE_NAME}:latest .
+                    """
+                }
+            }
+        }
+        stage('Push Image to ECR') {
+            steps {
+                sh """
+                    set -e
+                    REGISTRY=$(echo "${ECR_REPOSITORY}" | cut -d/ -f1)
+                    aws ecr get-login-password --region "${AWS_REGION}" | docker login --username AWS --password-stdin "$REGISTRY"
+                    docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}
+                    docker push ${ECR_REPOSITORY}:${IMAGE_NAME}-${IMAGE_TAG}
+                """
+            }
+        }
+        stage('Deploy Frontend via SSM') {
+            steps {
+                script {
+                    def registry = env.ECR_REPOSITORY.split('/')[0]
+                    def image = "${env.ECR_REPOSITORY}:${env.IMAGE_NAME}-${env.IMAGE_TAG}"
+                    def backendApiUrl = "http://${env.BACKEND_PRIVATE_IP}:${env.BACKEND_PORT}"
+                    def commands = [
+                        'set -e',
+                        "aws ecr get-login-password --region ${env.AWS_REGION} | docker login --username AWS --password-stdin ${registry}",
+                        "docker pull ${image}",
+                        "docker stop ${env.IMAGE_NAME} || true",
+                        "docker rm ${env.IMAGE_NAME} || true",
+                        "docker run -d --restart unless-stopped --name ${env.IMAGE_NAME} -e BACKEND_API_URL=${backendApiUrl} -p ${env.FRONTEND_PORT}:${env.FRONTEND_PORT} ${image}",
+                        'sleep 5',
+                        "docker logs --tail 50 ${env.IMAGE_NAME}"
+                    ]
+                    writeFile(file: 'ssm-frontend.json', text: groovy.json.JsonOutput.toJson([commands: commands]))
+                    def commandId = sh(script: """
+                        aws ssm send-command --region "${AWS_REGION}" --instance-ids "${FRONTEND_EC2_ID}" --document-name "AWS-RunShellScript" --parameters file://ssm-frontend.json --query 'Command.CommandId' --output text
+                    """, returnStdout: true).trim()
+                    sh(returnStatus: true, script: """
+                        aws ssm wait command-executed --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${FRONTEND_EC2_ID}"
+                    """)
+                    def status = sh(script: """
+                        aws ssm get-command-invocation --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${FRONTEND_EC2_ID}" --query 'Status' --output text
+                    """, returnStdout: true).trim()
+                    def output = sh(script: """
+                        aws ssm get-command-invocation --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${FRONTEND_EC2_ID}" --query 'StandardOutputContent' --output text
+                    """, returnStdout: true).trim()
+                    def errors = sh(script: """
+                        aws ssm get-command-invocation --region "${AWS_REGION}" --command-id "${commandId}" --instance-id "${FRONTEND_EC2_ID}" --query 'StandardErrorContent' --output text
+                    """, returnStdout: true).trim()
+                    echo "Frontend status: ${status}"
+                    echo "Frontend output: ${output}"
+                    echo "Frontend errors: ${errors}"
+                    if (status != 'Success') {
+                        error("Frontend deployment failed: ${status}")
+                    }
+                }
+            }
+        }
+    }
+    post {
+        success { echo 'Frontend CI/CD completed successfully.' }
+        failure { echo 'Frontend CI/CD failed. Review build, ECR, and SSM logs.' }
+    }
+}

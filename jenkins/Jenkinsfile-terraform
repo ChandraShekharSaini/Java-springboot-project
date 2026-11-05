@@ -1,0 +1,56 @@
+pipeline {
+    agent any
+    environment {
+        AWS_REGION = 'us-east-1'
+        PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
+        TERRAFORM_DIR = 'terraform'
+        PARAM_PREFIX = '/java-springboot-project'
+    }
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main', credentialsId: 'github-ssh', url: "${PROJECT_REPO}"
+            }
+        }
+        stage('Terraform Init and Validate') {
+            steps {
+                dir("${TERRAFORM_DIR}") {
+                    sh 'terraform init'
+                    sh 'terraform validate'
+                }
+            }
+        }
+        stage('Terraform Plan') {
+            steps {
+                dir("${TERRAFORM_DIR}") {
+                    sh 'terraform plan -out=tfplan'
+                }
+            }
+        }
+        stage('Terraform Apply') {
+            steps {
+                dir("${TERRAFORM_DIR}") {
+                    sh 'terraform apply -auto-approve tfplan'
+                }
+            }
+        }
+        stage('Publish Outputs to SSM Parameter Store') {
+            steps {
+                dir("${TERRAFORM_DIR}") {
+                    sh """
+                        set -e
+                        aws ssm put-parameter --region "$AWS_REGION" --name "$PARAM_PREFIX/backend/instance-id" --type String --value "$(terraform output -raw private_backend_instance_id)" --overwrite
+                        aws ssm put-parameter --region "$AWS_REGION" --name "$PARAM_PREFIX/frontend/instance-id" --type String --value "$(terraform output -raw private_frontend_instance_id)" --overwrite
+                        aws ssm put-parameter --region "$AWS_REGION" --name "$PARAM_PREFIX/backend/private-ip" --type String --value "$(terraform output -raw private_backend_instance_ip)" --overwrite
+                        aws ssm put-parameter --region "$AWS_REGION" --name "$PARAM_PREFIX/frontend/private-ip" --type String --value "$(terraform output -raw private_frontend_instance_ip)" --overwrite
+                        aws ssm put-parameter --region "$AWS_REGION" --name "$PARAM_PREFIX/ecr/repository-url" --type String --value "$(terraform output -raw ecr_repository_url)" --overwrite
+                    """
+                }
+            }
+        }
+    }
+    post {
+        success { echo 'Terraform infrastructure pipeline completed successfully.' }
+        failure { echo 'Terraform pipeline failed. Review Terraform and AWS CLI logs.' }
+    }
+}
