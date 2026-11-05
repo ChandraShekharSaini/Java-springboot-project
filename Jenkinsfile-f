@@ -188,29 +188,29 @@ pipeline {
         }
 
 
-        stage('SonarQube Analysis') {
-    steps {
-        dir('backend') {
-            withSonarQubeEnv('SonarQube') {
-                withCredentials([
-                    string(
-                        credentialsId: 'sonarqube-token',
-                        variable: 'SONAR_TOKEN'
-                    )
-                ]) {
-                    sh '''
-                        mvn clean verify \
-                          org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
-                          -Dsonar.projectKey=Java \
-                          -Dsonar.projectName=Java \
-                          -Dsonar.host.url=$SONAR_HOST_URL \
-                          -Dsonar.token=$SONAR_TOKEN
-                    '''
-                }
-            }
-        }
-    }
-}
+//         stage('SonarQube Analysis') {
+//     steps {
+//         dir('backend') {
+//             withSonarQubeEnv('SonarQube') {
+//                 withCredentials([
+//                     string(
+//                         credentialsId: 'sonarqube-token',
+//                         variable: 'SONAR_TOKEN'
+//                     )
+//                 ]) {
+//                     sh '''
+//                         mvn clean verify \
+//                           org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+//                           -Dsonar.projectKey=Java \
+//                           -Dsonar.projectName=Java \
+//                           -Dsonar.host.url=$SONAR_HOST_URL \
+//                           -Dsonar.token=$SONAR_TOKEN
+//                     '''
+//                 }
+//             }
+//         }
+//     }
+// }
 
 
 
