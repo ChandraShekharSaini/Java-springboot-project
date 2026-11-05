@@ -101,7 +101,7 @@ Copy the public key.
 3. Select Deploy Keys.
 4. Click Add Deploy Key.
 5. Enter the title: `Jenkins EC2 SSH`.
-6. Paste the generated public key.
+6. Paste the generated public key..
 7. Keep write access disabled.
 8. Click Add Key.
 
