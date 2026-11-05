@@ -5,7 +5,6 @@ pipeline {
     environment {
         AWS_REGION = 'us-east-1'
         PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
-
         PARAM_PREFIX = '/java-springboot-project'
 
         IMAGE_NAME = 'streamlit-app'
@@ -189,7 +188,7 @@ pipeline {
 
                         'echo "Checking Streamlit health..."',
 
-                        "for i in \\$(seq 1 12); do if curl -fsS http://localhost:${env.FRONTEND_PORT}/_stcore/health; then echo 'Streamlit health check passed'; break; fi; if [ \\$i -eq 12 ]; then echo 'Streamlit health check failed'; docker logs ${env.IMAGE_NAME}; exit 1; fi; sleep 5; done",
+                        "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do if curl -fsS http://localhost:${env.FRONTEND_PORT}/_stcore/health; then echo 'Streamlit health check passed'; break; fi; if [ \"\\$i\" -eq 12 ]; then echo 'Streamlit health check failed'; docker logs ${env.IMAGE_NAME}; exit 1; fi; sleep 5; done",
 
                         'echo "Frontend container logs:"',
 
@@ -302,7 +301,7 @@ pipeline {
 
         failure {
             echo 'Frontend CI/CD failed.'
-            echo 'Review Maven/Docker, ECR, and SSM deployment logs.'
+            echo 'Review Docker, ECR, and SSM deployment logs.'
         }
     }
 }
