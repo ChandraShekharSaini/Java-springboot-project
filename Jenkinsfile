@@ -10,7 +10,7 @@ pipeline {
         // ============================================================
         // Repository Identity
         // ============================================================
-        PROJECT_REPO = 'https://github.com/ChandraShekharSaini/Java-springboot-project.git'
+        PROJECT_REPO = 'git@github.com:ChandraShekharSaini/Java-springboot-project.git'
 
         // ============================================================
         // Runtime Execution Paths
@@ -27,9 +27,13 @@ pipeline {
         // ============================================================
         stage('Checkout Project') {
             steps {
-                git branch: 'main', url: "${PROJECT_REPO}"
+            git branch: 'main',
+            credentialsId: 'github-ssh',
+            url: "${PROJECT_REPO}"
+
             }
-        }
+     }
+
 
         // ============================================================
         // 2. Provision Infrastructure Lifecycle
