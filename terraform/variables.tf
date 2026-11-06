@@ -12,8 +12,3 @@ variable "ami_id" {
  
 }
 
-variable "key_name" {
-  description = "Name of existing AWS EC2 Key Pair"
-  type        = string
-
-}
