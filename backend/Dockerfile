@@ -14,9 +14,9 @@ WORKDIR /app
 COPY --from=builder /app/target/*.jar app.jar
 
 #Set default environment variables (can be overridden at runtime)
-ENV SPRING_DATASOURCE_URL="jdbc:mysql://database-1.cy1cw0c6c4k0.us-east-1.rds.amazonaws.com/datastore?createDatabaseIfNotExist=true"
+ENV SPRING_DATASOURCE_URL="jdbc:springboot-mysql.cwlae4kesv22.us-east-1.rds.amazonaws.com/springboot?createDatabaseIfNotExist=true"
 ENV SPRING_DATASOURCE_USERNAME="admin"
-ENV SPRING_DATASOURCE_PASSWORD="qazqaz123"
+ENV SPRING_DATASOURCE_PASSWORD="qazqaz1231"
 ENV SPRING_JPA_HIBERNATE_DDL_AUTO="update"
 ENV SERVER_PORT=8084
 
