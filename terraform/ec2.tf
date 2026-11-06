@@ -3,7 +3,7 @@ resource "aws_instance" "public_ec2_1a" {
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.public_subnet_1a.id
   vpc_security_group_ids = [aws_security_group.public_sg.id]
-  key_name = aws.key_pair.my_key.key_name
+  key_name = aws_key_pair.my_key.key_name
 
   iam_instance_profile = aws_iam_instance_profile.ec2_admin_profile.name
 
@@ -17,7 +17,7 @@ resource "aws_instance" "private_ec2_1a" {
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.private_subnet_1a.id
   vpc_security_group_ids = [aws_security_group.private_sg.id]
-  key_name = aws.key_pair.my_key.key_name
+  key_name = aws_key_pair.my_key.key_name
 
   iam_instance_profile = aws_iam_instance_profile.ec2_admin_profile.name
 
@@ -49,7 +49,7 @@ resource "aws_instance" "public_ec2_1b" {
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.public_subnet_1b.id
   vpc_security_group_ids = [aws_security_group.public_sg.id]
-  key_name = aws.key_pair.my_key.key_name
+  key_name = aws_key_pair.my_key.key_name
 
 iam_instance_profile = aws_iam_instance_profile.ec2_admin_profile.name
   tags = {
@@ -62,7 +62,7 @@ resource "aws_instance" "private_ec2_1b" {
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.private_subnet_1b.id
   vpc_security_group_ids = [aws_security_group.private_sg.id]
-  key_name = aws.key_pair.my_key.key_name
+  key_name = aws_key_pair.my_key.key_name
 
   iam_instance_profile = aws_iam_instance_profile.ec2_admin_profile.name
 
