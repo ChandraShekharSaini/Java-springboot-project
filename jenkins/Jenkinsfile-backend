@@ -133,32 +133,17 @@ pipeline {
             }
         }
 
-        
-stage('Deploy Backend via SSM') {
+        stage('Deploy Backend via SSM') {
     steps {
         script {
 
-            // 1. Prepare ECR image
             def registry = env.ECR_REPOSITORY.split('/')[0]
             def image = "${env.ECR_REPOSITORY}:${env.IMAGE_TAG}"
 
-            echo "=================================="
-            echo "Starting Backend Deployment"
-            echo "Image: ${image}"
-            echo "=================================="
-
-            // 2. Check AWS CLI and credentials
-            sh '''
-                set -e
-                aws --version
-                aws sts get-caller-identity
-            '''
-
-            // 3. Prepare remote deployment commands
             def commands = [
                 'set -e',
 
-                'echo "Starting backend deployment..."',
+                'echo "Logging into Amazon ECR..."',
 
                 "aws ecr get-login-password --region ${env.AWS_REGION} | docker login --username AWS --password-stdin ${registry}",
 
@@ -170,7 +155,7 @@ stage('Deploy Backend via SSM') {
 
                 "docker run -d --restart unless-stopped --name ${env.IMAGE_NAME} -p ${env.CONTAINER_PORT}:${env.CONTAINER_PORT} ${image}",
 
-                'echo "Waiting for application startup..."',
+                'echo "Waiting for Spring Boot startup..."',
 
                 'sleep 20',
 
@@ -181,112 +166,89 @@ stage('Deploy Backend via SSM') {
                 'echo "Backend deployment successful."'
             ]
 
-            // 4. Convert commands into JSON
-            def parameters = groovy.json.JsonOutput.toJson([
-                commands: commands
-            ])
-
-            // Save JSON for AWS CLI
             writeFile(
-                file: 'ssm-parameters.json',
-                text: parameters
+                file: 'ssm-backend.json',
+                text: groovy.json.JsonOutput.toJson([
+                    commands: commands
+                ])
             )
 
-            // 5. Send command through SSM
-            echo "Sending deployment command to EC2..."
+            echo 'Sending backend deployment through SSM...'
 
             def commandId = sh(
-                script: """
+                script: '''
                     aws ssm send-command \
-                      --region '${env.AWS_REGION}' \
-                      --instance-ids '${env.BACKEND_EC2_ID}' \
-                      --document-name 'AWS-RunShellScript' \
-                      --parameters file://ssm-parameters.json \
+                      --region "$AWS_REGION" \
+                      --instance-ids "$BACKEND_EC2_ID" \
+                      --document-name AWS-RunShellScript \
+                      --parameters file://ssm-backend.json \
                       --query 'Command.CommandId' \
                       --output text
-                """,
+                ''',
                 returnStdout: true
             ).trim()
 
             if (!commandId || commandId == 'None') {
-                error("SSM command submission failed.")
+                error('Unable to submit backend deployment command.')
             }
 
             echo "SSM Command ID: ${commandId}"
-
-            // 6. Wait for command execution
-            echo "Waiting for backend deployment..."
 
             def waitStatus = sh(
                 returnStatus: true,
                 script: """
                     aws ssm wait command-executed \
-                      --region '${env.AWS_REGION}' \
-                      --command-id '${commandId}' \
-                      --instance-id '${env.BACKEND_EC2_ID}'
+                      --region "$AWS_REGION" \
+                      --command-id "${commandId}" \
+                      --instance-id "$BACKEND_EC2_ID"
                 """
             )
 
-            echo "SSM Wait Exit Code: ${waitStatus}"
-
-            // 7. Get execution status
             def status = sh(
                 script: """
                     aws ssm get-command-invocation \
-                      --region '${env.AWS_REGION}' \
-                      --command-id '${commandId}' \
-                      --instance-id '${env.BACKEND_EC2_ID}' \
+                      --region "$AWS_REGION" \
+                      --command-id "${commandId}" \
+                      --instance-id "$BACKEND_EC2_ID" \
                       --query 'Status' \
                       --output text
                 """,
                 returnStdout: true
             ).trim()
 
-            // 8. Get deployment output
             def output = sh(
                 script: """
                     aws ssm get-command-invocation \
-                      --region '${env.AWS_REGION}' \
-                      --command-id '${commandId}' \
-                      --instance-id '${env.BACKEND_EC2_ID}' \
+                      --region "$AWS_REGION" \
+                      --command-id "${commandId}" \
+                      --instance-id "$BACKEND_EC2_ID" \
                       --query 'StandardOutputContent' \
                       --output text
                 """,
                 returnStdout: true
             ).trim()
 
-            // 9. Get deployment errors
             def errors = sh(
                 script: """
                     aws ssm get-command-invocation \
-                      --region '${env.AWS_REGION}' \
-                      --command-id '${commandId}' \
-                      --instance-id '${env.BACKEND_EC2_ID}' \
+                      --region "$AWS_REGION" \
+                      --command-id "${commandId}" \
+                      --instance-id "$BACKEND_EC2_ID" \
                       --query 'StandardErrorContent' \
                       --output text
                 """,
                 returnStdout: true
             ).trim()
 
-            // 10. Display results
-            echo "=================================="
-            echo "BACKEND DEPLOYMENT REPORT"
-            echo "=================================="
+            echo "Backend Status: ${status}"
+            echo "Backend Output:\n${output}"
+            echo "Backend Errors:\n${errors}"
 
-            echo "Command ID: ${commandId}"
-            echo "Status: ${status}"
-            echo "Output:\n${output}"
-            echo "Errors:\n${errors}"
-
-            // 11. Validate deployment
             if (status != 'Success') {
-                error("Backend deployment failed: ${status}\n${errors}")
+                error("Backend deployment failed: ${status}")
             }
 
-            echo "=================================="
-            echo "BACKEND DEPLOYMENT SUCCESSFUL"
-            echo "=================================="
-
+            echo 'Backend deployed successfully!'
         }
     }
 }
