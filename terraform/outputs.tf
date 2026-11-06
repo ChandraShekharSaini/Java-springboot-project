@@ -2,6 +2,10 @@ output "vpc_id" {
   value = aws_vpc.main_vpc.id
 }
 
+output "key_name" {
+  value = aws_key_pair.my_key.key_name
+}
+
 output "public_ec2_1a_public_ip" {
   value = aws_instance.public_ec2_1a.public_ip
 }
