@@ -5,7 +5,7 @@
 resource "aws_security_group" "rds_sg" {
   name        = "rds-mysql-sg"
   description = "Allow MySQL access from EKS"
-  vpc_id      = aws_vpc.eks_vpc.id
+  vpc_id      = aws_vpc.main_vpc.id
 
   ingress {
     description = "MySQL from EKS VPC"
@@ -35,15 +35,15 @@ resource "aws_security_group" "rds_sg" {
 ###########################################################
 
 resource "aws_db_subnet_group" "mysql" {
-  name = "shopping-mysql-subnet-group"
+  name = "springboot-mysql-subnet-group"
 
   subnet_ids = [
-    aws_subnet.private1.id,
-    aws_subnet.private2.id
+    aws_subnet.private_subnet_1a.id,
+    aws_subnet.private_subnet_1b.id
   ]
 
   tags = {
-    Name = "shopping-mysql-subnet-group"
+    Name = "springboot-mysql-subnet-group"
   }
 }
 
@@ -54,7 +54,7 @@ resource "aws_db_subnet_group" "mysql" {
 
 resource "aws_db_instance" "mysql" {
 
-  identifier = "shopping-mysql"
+  identifier = "springboot-mysql"
 
   engine         = "mysql"
   engine_version = "8.0"
@@ -65,7 +65,7 @@ resource "aws_db_instance" "mysql" {
   max_allocated_storage = 50
   storage_type          = "gp3"
 
-  db_name  = "shopping"
+  db_name  = "springboot"
   username = "admin"
   password = "qazqaz1231"
 
@@ -88,8 +88,8 @@ resource "aws_db_instance" "mysql" {
   deletion_protection = false
 
   tags = {
-    Name        = "shopping-mysql"
+    Name        = "springboot-mysql"
     Environment = "dev"
-    Project     = "eks-project"
+    Project     = "springboot-project"
   }
 }
