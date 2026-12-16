@@ -13,7 +13,7 @@ WORKDIR /app
 COPY --from=builder /app/target/*.jar app.jar
 
 #Set default environment variables (can be overridden at runtime)
-ENV SPRING_DATASOURCE_URL="jdbc:mysql://shopping-mysl.mysql.database.azure.com:3306/springboot?createDatabaseIfNotExist=true"
+ENV SPRING_DATASOURCE_URL="jdbc:mysql://sopping-database.mysql.database.azure.com:3306/springboot?createDatabaseIfNotExist=true"
 ENV SPRING_DATASOURCE_USERNAME="azureuser"
 ENV SPRING_DATASOURCE_PASSWORD="Chandra890890"
 ENV SPRING_JPA_HIBERNATE_DDL_AUTO="update"
